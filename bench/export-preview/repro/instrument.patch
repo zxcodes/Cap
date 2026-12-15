@@ -1,0 +1,82 @@
+--- a/main.rs
++++ b/main.rs
+@@ -457,10 +457,14 @@
+     desktop_icons::run_restore_helper();
+
+     // A copy of Cap started to self-test a hardware H264 encoder runs only
+     // that test and exits, before logging, crash capture or single-instance.
+     cap_enc_ffmpeg::isolated_self_test::run_child_or_register_host();
++    if std::env::var_os("PREVIEW_PROBE").is_some() {
++        editor_export::perf::run();
++        return;
++    }
+
+     #[cfg(target_os = "linux")]
+     if let Some(status) = single_instance::stop_review::run_from_args() {
+         std::process::exit(status);
+     }
+--- a/editor_export.rs
++++ b/editor_export.rs
+@@ -1,6 +1,9 @@
+ //! Editor export page -- `routes/editor/ExportPage.tsx`, 1:1 layout.
++
++#[path = "preview_probe.rs"]
++pub(crate) mod perf;
+
+ use std::path::{Path, PathBuf};
+ use std::sync::Arc;
+ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::time::Duration;
+@@ -1236,10 +1239,11 @@
+         ui.preview_task = Some(cx.spawn_in(window, async move |this, cx| {
+             cx.background_executor()
+                 .timer(Duration::from_millis(120))
+                 .await;
+             let started = std::time::Instant::now();
++            perf::mark("dispatch", &request);
+             let result = gpui_tokio::Tokio::spawn(cx, async move {
+                 match instance {
+                     Some(instance) => {
+                         render_preview_with_editor(&instance, project, time, settings).await
+                     }
+@@ -1284,14 +1288,16 @@
+                     }
+                 });
+                 if !updated {
+                     return;
+                 }
++                perf::mark("image", &request);
+                 cx.notify();
+                 window.refresh();
+             });
+             let result = if let Some(instance) = estimate_instance {
++                perf::estimate_start();
+                 let (estimate_tx, estimate_rx) = flume::unbounded();
+                 let estimate_task = gpui_tokio::Tokio::spawn(cx, async move {
+                     let on_estimate = move |estimate| {
+                         let _ = estimate_tx.send(estimate);
+                     };
+@@ -1319,10 +1325,11 @@
+                     let _ = this.update(cx, |this, cx| {
+                         if let Some(ui) = this.export.as_mut()
+                             && !ui.estimate_cancel.load(Ordering::Acquire)
+                             && ui.update_preview(&request, |ui| ui.estimate = Some(estimate))
+                         {
++                            perf::partial(&request);
+                             cx.notify();
+                         }
+                     });
+                 }
+                 estimate_task.await.ok().and_then(Result::ok)
+@@ -1336,10 +1343,11 @@
+                             ui.estimate = Some(estimate);
+                         }
+                         ui.estimate_loading = false;
+                     })
+                 {
++                    perf::mark("settled", &request);
+                     cx.notify();
+                 }
+             });
+         }));
+     }
